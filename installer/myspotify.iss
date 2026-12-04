@@ -67,8 +67,11 @@ Filename: "{app}\MySpotify.exe"; \
 [Code]
 const
   WebView2ClientId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-  WebView2BootstrapperUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701';
+  WebView2InstallerUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701';
   WebView2HelpUrl = 'https://developer.microsoft.com/microsoft-edge/webview2/';
+
+var
+  DownloadPage: TDownloadWizardPage;
 
 function EdgeUpdatePv(Root: Integer; SubKey: String): String;
 var
@@ -94,42 +97,69 @@ begin
   Result := Pv <> '';
 end;
 
-function DownloadProgressCallback(const Url: String; const Downloaded, Total: Int64;
-  const ProgressText: String): Boolean;
+{ The ~295 MB runtime installer is fetched at install time (official
+  CreateDownloadPage pattern, with progress UI) instead of being embedded:
+  fwlink 2124701 serves the full WebView2 standalone runtime, and most
+  Windows 11 systems already ship WebView2, so the download only happens
+  when it is actually missing. }
+procedure InitializeWizard;
 begin
-  Result := True; { keep downloading }
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing),
+    SetupMessage(msgPreparingDesc), nil);
+  DownloadPage.ShowBaseNameInsteadOfUrl := True;
 end;
 
-{ The runtime installer is fetched at install time instead of being embedded:
-  fwlink 2124701 serves the ~295 MB standalone WebView2 runtime, which would
-  bloat this ~5 MB installer if bundled. Most Windows 11 systems already ship
-  WebView2, so the download only happens when it is actually missing. }
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Error: String;
+begin
+  if (CurPageID = wpReady) and (not WebView2Installed) then
+  begin
+    DownloadPage.Clear;
+    DownloadPage.Add(WebView2InstallerUrl, 'MicrosoftEdgeWebview2Setup.exe', '');
+    DownloadPage.Show;
+    try
+      try
+        DownloadPage.Download; // downloads into the temp dir
+        Log('WebView2 runtime installer downloaded');
+        Result := True;
+      except
+        if DownloadPage.AbortedByUser then
+          Log('WebView2 download aborted by user.')
+        else
+        begin
+          Error := Format('%s: %s', [DownloadPage.LastBaseNameOrUrl, GetExceptionMessage]);
+          SuppressibleMsgBox(AddPeriod(Error), mbCriticalError, MB_OK, IDOK);
+        end;
+        Result := False;
+      end;
+    finally
+      DownloadPage.Hide;
+    end;
+  end else
+    Result := True;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
-  BootstrapperFile: String;
+  InstallerFile: String;
 begin
   if CurStep <> ssPostInstall then
     Exit;
   if WebView2Installed then
   begin
-    Log('WebView2 Runtime already installed, skipping bootstrapper');
+    Log('WebView2 Runtime already installed, skipping installer');
     Exit;
   end;
-  BootstrapperFile := ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe');
-  try
-    Log('WebView2 Runtime not found, downloading Microsoft Evergreen installer');
-    DownloadTemporaryFile(WebView2BootstrapperUrl, 'MicrosoftEdgeWebview2Setup.exe', '',
-      @DownloadProgressCallback);
-  except
-    Log('WebView2 download failed: ' + GetExceptionMessage);
-    MsgBox('Failed to download the WebView2 Runtime installer.' #13#10
-      'MySpotify needs the WebView2 Runtime to run. Please install it manually from:' #13#10
-      WebView2HelpUrl, mbError, MB_OK);
+  InstallerFile := ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe');
+  if not FileExists(InstallerFile) then
+  begin
+    Log('WebView2 installer not present in {tmp}, skipping execution');
     Exit;
   end;
-  Log('Running WebView2 installer silently');
-  Exec(BootstrapperFile, '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode);
+  Log('Running WebView2 runtime installer silently');
+  Exec(InstallerFile, '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode);
   Log(Format('WebView2 installer exit code: %d', [ResultCode]));
   if ResultCode <> 0 then
     MsgBox('The WebView2 Runtime installer returned an error (' + IntToStr(ResultCode) + ').' #13#10
