@@ -156,7 +156,8 @@ jobs:
           $exe = "installer\dist\MySpotify-$version-windows-x64-setup.exe"
           if (-not (Test-Path $exe)) { throw "Installer not found: $exe" }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$sha  $(Split-Path $exe -Leaf)" | Out-File -Encoding ascii "$exe.sha256"
+          # LF 行尾 + 无 BOM，保证 GNU sha256sum -c 可直接校验
+          [IO.File]::WriteAllText("$exe.sha256", "$sha  $(Split-Path $exe -Leaf)`n", [Text.Encoding]::ASCII)
           $upstreamZipSha = (Get-Content "build\SHA256SUMS" |
             Where-Object { $_ -like "*$env:UPSTREAM_ASSET*" }).Trim()
 
