@@ -60,8 +60,14 @@ jobs:
           }
 
           # 本仓库已有同名 release 则跳过（以 release 作为版本状态，不写状态文件）
+          # gh 在 release 不存在时以退出码 1 结束，这是预期路径；
+          # pwsh 会把 $LASTEXITCODE 传播成步骤退出码，必须显式复位
           $existing = gh release view $tag --json tagName --jq '.tagName'
-          $build = if ($LASTEXITCODE -eq 0 -and $existing) { 'false' } else { 'true' }
+          if ($LASTEXITCODE -ne 0) {
+            $existing = $null
+            $global:LASTEXITCODE = 0
+          }
+          $build = if ($existing) { 'false' } else { 'true' }
 
           "tag=$tag"         >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
