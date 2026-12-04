@@ -162,6 +162,6 @@ begin
   Exec(InstallerFile, '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode);
   Log(Format('WebView2 installer exit code: %d', [ResultCode]));
   if ResultCode <> 0 then
-    MsgBox('The WebView2 Runtime installer returned an error (' + IntToStr(ResultCode) + ').' #13#10
-      'Please install it manually from:' #13#10 WebView2HelpUrl, mbError, MB_OK);
+    MsgBox('The WebView2 Runtime installer returned an error (' + IntToStr(ResultCode) + ').' + #13#10 +
+      'Please install it manually from:' + #13#10 + WebView2HelpUrl, mbError, MB_OK);
 end;
