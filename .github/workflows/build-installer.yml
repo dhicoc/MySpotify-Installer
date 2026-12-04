@@ -1,0 +1,183 @@
+name: Build installer
+
+# 检查上游 margbug01/MySpotify 的最新 release：
+# 有尚未打包的新版本时，下载其便携 zip（SHA256 校验），
+# 用 Inno Setup 封装为 Windows 安装程序，并发布到本仓库 Releases。
+
+on:
+  schedule:
+    - cron: "0 */3 * * *" # 每 3 小时检查一次上游
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream release tag (empty = latest), e.g. v0.4.50"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "installer/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-installer
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: margbug01/MySpotify
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decide whether a new upstream version needs packaging
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:DISPATCH_TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = gh api "repos/$env:UPSTREAM_REPO/releases/latest" --jq '.tag_name'
+          }
+          if (-not $tag) { throw 'Could not resolve upstream tag' }
+          if (-not $tag.StartsWith('v')) { throw "Unexpected tag: $tag" }
+          $version = $tag.TrimStart('v')
+          $asset = "MySpotify-$version-windows-amd64.zip"
+
+          # 上游 tag 对应的源码提交（剥离 annotated tag）
+          $commit = (git ls-remote "https://github.com/$env:UPSTREAM_REPO" "refs/tags/$tag^{}") -split "`t" | Select-Object -First 1
+          if (-not $commit) {
+            $commit = (git ls-remote "https://github.com/$env:UPSTREAM_REPO" "refs/tags/$tag") -split "`t" | Select-Object -First 1
+          }
+
+          # 本仓库已有同名 release 则跳过（以 release 作为版本状态，不写状态文件）
+          $existing = gh release view $tag --json tagName --jq '.tagName'
+          $build = if ($LASTEXITCODE -eq 0 -and $existing) { 'false' } else { 'true' }
+
+          "tag=$tag"         >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "asset=$asset"     >> $env:GITHUB_OUTPUT
+          "commit=$commit"   >> $env:GITHUB_OUTPUT
+          "build=$build"     >> $env:GITHUB_OUTPUT
+          Write-Host "upstream=$tag commit=$commit build=$build"
+
+      - name: Download upstream portable zip and verify SHA256
+        if: steps.decide.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.decide.outputs.tag }}
+          UPSTREAM_ASSET: ${{ steps.decide.outputs.asset }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path build\zip, build\app, build\webview2 | Out-Null
+          gh release download $env:UPSTREAM_TAG --repo $env:UPSTREAM_REPO `
+            --pattern $env:UPSTREAM_ASSET --pattern 'SHA256SUMS' --dir build --clobber
+          $expected = (Get-Content "build\SHA256SUMS" |
+            Where-Object { $_ -like "*$env:UPSTREAM_ASSET*" }) -split '\s+' | Select-Object -First 1
+          if (-not $expected) { throw "No checksum line for $env:UPSTREAM_ASSET" }
+          $actual = (Get-FileHash "build\$env:UPSTREAM_ASSET" -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected.ToLower()) {
+            throw "SHA256 mismatch: expected $expected, got $actual"
+          }
+          Write-Host "Checksum OK: $env:UPSTREAM_ASSET ($actual)"
+
+      - name: Extract and stage payload
+        if: steps.decide.outputs.build == 'true'
+        env:
+          UPSTREAM_ASSET: ${{ steps.decide.outputs.asset }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -Path "build\$env:UPSTREAM_ASSET" -DestinationPath build\zip -Force
+          $src = (Get-ChildItem build\zip -Directory | Select-Object -First 1).FullName
+          Copy-Item "$src\*" build\app -Recurse -Force
+          Get-ChildItem build\app | Format-Table Name, Length -AutoSize
+
+      - name: Fetch WebView2 Evergreen bootstrapper
+        if: steps.decide.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' `
+            -OutFile 'build\webview2\MicrosoftEdgeWebview2Setup.exe' -MaximumRedirection 10
+          Write-Host "bootstrapper sha256: $((Get-FileHash 'build\webview2\MicrosoftEdgeWebview2Setup.exe' -Algorithm SHA256).Hash.ToLower())"
+
+      - name: Build installer with Inno Setup
+        if: steps.decide.outputs.build == 'true'
+        env:
+          UPSTREAM_VERSION: ${{ steps.decide.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-ISCC {
+            Get-ChildItem 'C:\Program Files (x86)', 'C:\Program Files' -Filter ISCC.exe -Recurse -Depth 2 `
+              -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'Inno Setup' } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-ISCC
+          if (-not $iscc) {
+            Write-Host 'Inno Setup not found on runner, installing via chocolatey'
+            choco install innosetup -y --no-progress
+            $iscc = Find-ISCC
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found after chocolatey install' }
+          Write-Host "using ISCC: $iscc"
+          & $iscc "/DMyAppVersion=$env:UPSTREAM_VERSION" 'installer\myspotify.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem installer\dist | Format-Table Name, Length -AutoSize
+
+      - name: Upload build artifact
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ steps.decide.outputs.version }}
+          path: installer/dist/*.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: steps.decide.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.decide.outputs.tag }}
+          UPSTREAM_VERSION: ${{ steps.decide.outputs.version }}
+          UPSTREAM_COMMIT: ${{ steps.decide.outputs.commit }}
+          UPSTREAM_ASSET: ${{ steps.decide.outputs.asset }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:UPSTREAM_VERSION
+          $exe = "installer\dist\MySpotify-$version-windows-x64-setup.exe"
+          if (-not (Test-Path $exe)) { throw "Installer not found: $exe" }
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$sha  $(Split-Path $exe -Leaf)" | Out-File -Encoding ascii "$exe.sha256"
+          $upstreamZipSha = (Get-Content "build\SHA256SUMS" |
+            Where-Object { $_ -like "*$env:UPSTREAM_ASSET*" }).Trim()
+
+          # 单引号拼接：反引号原样写入，无需转义
+          $upstreamUrl = 'https://github.com/margbug01/MySpotify/releases/tag/' + $env:UPSTREAM_TAG
+          $commitUrl = 'https://github.com/margbug01/MySpotify/commit/' + $env:UPSTREAM_COMMIT
+          $lines = @(
+            '自动从上游 [margbug01/MySpotify ' + $env:UPSTREAM_TAG + '](' + $upstreamUrl + ') 打包的 Windows 安装程序。'
+            ''
+            '- 上游版本: `' + $env:UPSTREAM_TAG + '`'
+            '- 源码提交: [' + $env:UPSTREAM_COMMIT + '](' + $commitUrl + ')'
+            '- 上游便携包: `' + $env:UPSTREAM_ASSET + '`（SHA256 校验通过: `' + $upstreamZipSha + '`）'
+            '- 安装包 SHA256: `' + $sha + '`（同目录 `.sha256` 文件）'
+            ''
+            '安装说明: 需要 Windows 10/11 x64；缺少 WebView2 运行时时安装程序会自动安装微软官方 Evergreen 运行时。应用本体未做任何修改，也可在「设置 > 关于」内自行更新。'
+            ''
+            'MySpotify 由 [margbug01](https://github.com/margbug01) 开发，AGPL-3.0 授权；本仓库仅将上游未修改的便携包封装为 Windows 安装程序，与 Spotify 官方无关。'
+          )
+          $lines | Out-File -Encoding utf8 notes.md
+          gh release create $env:UPSTREAM_TAG "$exe" "$exe.sha256" `
+            --title "MySpotify $version Windows 安装包" --notes-file notes.md
