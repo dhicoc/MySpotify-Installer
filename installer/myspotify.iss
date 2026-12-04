@@ -31,6 +31,9 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 MinVersion=10.0
+; Default remains per-machine (admin); the command-line override allows
+; per-user installs (e.g. /CURRENTUSER) without elevation when needed.
+PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 VersionInfoVersion={#MyAppVersion}
