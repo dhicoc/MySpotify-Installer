@@ -24,7 +24,7 @@
 到 [Releases](https://github.com/dhicoc/MySpotify-Installer/releases) 下载 `MySpotify-<版本>-windows-x64-setup.exe`：
 
 - 系统要求：Windows 10/11 x64；
-- 缺少 WebView2 运行时时，安装程序会静默安装微软官方 [Evergreen 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（已安装则跳过）；
+- 缺少 WebView2 运行时时（Win11 一般自带），安装程序会在安装过程中自动从微软官网下载 [Evergreen 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，已安装则跳过；
 - 默认安装到 `C:\Program Files\MySpotify`，可在向导中修改；
 - 卸载走「设置 > 应用」或开始菜单卸载项，不会删除应用的用户数据。
 

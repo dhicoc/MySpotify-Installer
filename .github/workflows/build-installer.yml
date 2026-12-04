@@ -109,15 +109,6 @@ jobs:
           Copy-Item "$src\*" build\app -Recurse -Force
           Get-ChildItem build\app | Format-Table Name, Length -AutoSize
 
-      - name: Fetch WebView2 Evergreen bootstrapper
-        if: steps.decide.outputs.build == 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' `
-            -OutFile 'build\webview2\MicrosoftEdgeWebview2Setup.exe' -MaximumRedirection 10
-          Write-Host "bootstrapper sha256: $((Get-FileHash 'build\webview2\MicrosoftEdgeWebview2Setup.exe' -Algorithm SHA256).Hash.ToLower())"
-
       - name: Build installer with Inno Setup
         if: steps.decide.outputs.build == 'true'
         env:
@@ -180,7 +171,7 @@ jobs:
             '- 上游便携包: `' + $env:UPSTREAM_ASSET + '`（SHA256 校验通过: `' + $upstreamZipSha + '`）'
             '- 安装包 SHA256: `' + $sha + '`（同目录 `.sha256` 文件）'
             ''
-            '安装说明: 需要 Windows 10/11 x64；缺少 WebView2 运行时时安装程序会自动安装微软官方 Evergreen 运行时。应用本体未做任何修改，也可在「设置 > 关于」内自行更新。'
+            '安装说明: 需要 Windows 10/11 x64；若系统缺少 WebView2 运行时（Win11 一般自带），安装程序会在安装时自动从微软官网下载 Evergreen 运行时。应用本体未做任何修改，也可在「设置 > 关于」内自行更新。'
             ''
             'MySpotify 由 [margbug01](https://github.com/margbug01) 开发，AGPL-3.0 授权；本仓库仅将上游未修改的便携包封装为 Windows 安装程序，与 Spotify 官方无关。'
           )

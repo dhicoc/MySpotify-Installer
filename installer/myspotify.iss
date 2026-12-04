@@ -54,7 +54,6 @@ Name: "desktopicon"; \
 
 [Files]
 Source: "..\build\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\build\webview2\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
 Name: "{group}\MySpotify"; Filename: "{app}\MySpotify.exe"
@@ -68,6 +67,8 @@ Filename: "{app}\MySpotify.exe"; \
 [Code]
 const
   WebView2ClientId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2BootstrapperUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701';
+  WebView2HelpUrl = 'https://developer.microsoft.com/microsoft-edge/webview2/';
 
 function EdgeUpdatePv(Root: Integer; SubKey: String): String;
 var
@@ -93,20 +94,44 @@ begin
   Result := Pv <> '';
 end;
 
+function DownloadProgressCallback(const Url: String; const Downloaded, Total: Int64;
+  const ProgressText: String): Boolean;
+begin
+  Result := True; { keep downloading }
+end;
+
+{ The runtime installer is fetched at install time instead of being embedded:
+  fwlink 2124701 serves the ~295 MB standalone WebView2 runtime, which would
+  bloat this ~5 MB installer if bundled. Most Windows 11 systems already ship
+  WebView2, so the download only happens when it is actually missing. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
+  BootstrapperFile: String;
 begin
-  if CurStep = ssPostInstall then
+  if CurStep <> ssPostInstall then
+    Exit;
+  if WebView2Installed then
   begin
-    if not WebView2Installed then
-    begin
-      Log('WebView2 Runtime not found, running Microsoft Evergreen bootstrapper');
-      Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'),
-        '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode);
-      Log(Format('WebView2 bootstrapper exit code: %d', [ResultCode]));
-    end
-    else
-      Log('WebView2 Runtime already installed, skipping bootstrapper');
+    Log('WebView2 Runtime already installed, skipping bootstrapper');
+    Exit;
   end;
+  BootstrapperFile := ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe');
+  try
+    Log('WebView2 Runtime not found, downloading Microsoft Evergreen installer');
+    DownloadTemporaryFile(WebView2BootstrapperUrl, 'MicrosoftEdgeWebview2Setup.exe', '',
+      @DownloadProgressCallback);
+  except
+    Log('WebView2 download failed: ' + GetExceptionMessage);
+    MsgBox('Failed to download the WebView2 Runtime installer.' #13#10
+      'MySpotify needs the WebView2 Runtime to run. Please install it manually from:' #13#10
+      WebView2HelpUrl, mbError, MB_OK);
+    Exit;
+  end;
+  Log('Running WebView2 installer silently');
+  Exec(BootstrapperFile, '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode);
+  Log(Format('WebView2 installer exit code: %d', [ResultCode]));
+  if ResultCode <> 0 then
+    MsgBox('The WebView2 Runtime installer returned an error (' + IntToStr(ResultCode) + ').' #13#10
+      'Please install it manually from:' #13#10 WebView2HelpUrl, mbError, MB_OK);
 end;
